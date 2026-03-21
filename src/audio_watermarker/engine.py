@@ -23,6 +23,7 @@ class WatermarkResult:
     output_format: str
     placements_ms: list[int]
     dry_run: bool
+    append_silence_end_ms: int | None = None
 
 
 def resolve_output_format(output_path: str | Path, output_format: str | None = None) -> str:
@@ -72,6 +73,20 @@ def build_positions_ms(
         positions.append(current)
         current += interval_ms
     return positions
+
+
+def build_append_tag_timing_ms(track_duration_ms: int, bpm: int) -> tuple[int, int]:
+    if bpm <= 0:
+        raise ValidationError("bpm must be greater than 0.")
+
+    bar_duration_ms = (60.0 / bpm) * 4.0 * 1000.0
+    if bar_duration_ms <= 0:
+        raise ValidationError("Unable to compute bar duration from bpm.")
+
+    bars_elapsed = math.ceil(track_duration_ms / bar_duration_ms)
+    tag_start_ms = int(math.ceil(bars_elapsed * bar_duration_ms))
+    silence_gap_ms = max(0, tag_start_ms - track_duration_ms)
+    return silence_gap_ms, tag_start_ms
 
 
 def local_rms_dbfs(segment: AudioSegment, window_seconds: float) -> float:
@@ -202,6 +217,17 @@ def _prepare_tag(config: WatermarkConfig) -> AudioSegment:
     return apply_stereo_pan(tag, config.pan_side, config.pan_attenuation_db)
 
 
+def _apply_relative_loudness(tag: AudioSegment, local_segment: AudioSegment, config: WatermarkConfig) -> AudioSegment:
+    local_db = local_rms_dbfs(local_segment, config.window_for_rms_seconds)
+    target_tag_db = local_db + config.relative_db
+    current_tag_db = tag.dBFS
+    if math.isinf(current_tag_db):
+        gain = 0.0
+    else:
+        gain = target_tag_db - current_tag_db
+    return tag.apply_gain(gain)
+
+
 def watermark_file(
     input_path: str,
     output_path: str | None,
@@ -209,6 +235,8 @@ def watermark_file(
     output_format: str | None = None,
     overwrite: bool = False,
     dry_run: bool = False,
+    append_tag: bool = False,
+    bpm: int | None = None,
 ) -> WatermarkResult:
     input_file = Path(input_path)
     if not input_file.exists() or not input_file.is_file():
@@ -239,6 +267,12 @@ def watermark_file(
         start_offset_seconds=config.start_offset_seconds,
         end_padding_seconds=config.end_padding_seconds,
     )
+    append_silence_end_ms: int | None = None
+    if append_tag:
+        if bpm is None:
+            raise ValidationError("bpm is required when append_tag mode is enabled.")
+        _, append_silence_end_ms = build_append_tag_timing_ms(track_duration_ms=len(beat), bpm=bpm)
+        positions = [append_silence_end_ms]
 
     if dry_run:
         return WatermarkResult(
@@ -247,22 +281,33 @@ def watermark_file(
             output_format=resolved_output_format,
             placements_ms=positions,
             dry_run=True,
+            append_silence_end_ms=append_silence_end_ms,
         )
 
-    watermarked = beat
-    for start_ms in positions:
-        window_start = max(0, start_ms - 1500)
-        window_end = min(len(beat), start_ms + len(tag) + 1500)
-        local_segment = beat[window_start:window_end]
-        local_db = local_rms_dbfs(local_segment, config.window_for_rms_seconds)
-        target_tag_db = local_db + config.relative_db
-        current_tag_db = tag.dBFS
-        if math.isinf(current_tag_db):
-            gain = 0.0
-        else:
-            gain = target_tag_db - current_tag_db
-        tag_instance = tag.apply_gain(gain)
-        watermarked = watermarked.overlay(tag_instance, position=start_ms)
+    if append_tag:
+        reference_start = max(0, len(beat) - int(config.window_for_rms_seconds * 1000))
+        local_segment = beat[reference_start:len(beat)]
+        tag_instance = _apply_relative_loudness(tag, local_segment, config)
+        tag_instance = (
+            tag_instance.set_frame_rate(beat.frame_rate)
+            .set_channels(beat.channels)
+            .set_sample_width(beat.sample_width)
+        )
+        silence_gap_ms = max(0, positions[0] - len(beat))
+        silence = (
+            AudioSegment.silent(duration=silence_gap_ms, frame_rate=beat.frame_rate)
+            .set_channels(beat.channels)
+            .set_sample_width(beat.sample_width)
+        )
+        watermarked = beat + silence + tag_instance
+    else:
+        watermarked = beat
+        for start_ms in positions:
+            window_start = max(0, start_ms - 1500)
+            window_end = min(len(beat), start_ms + len(tag) + 1500)
+            local_segment = beat[window_start:window_end]
+            tag_instance = _apply_relative_loudness(tag, local_segment, config)
+            watermarked = watermarked.overlay(tag_instance, position=start_ms)
 
     export_kwargs: dict[str, str] = {"format": _export_format_name(resolved_output_format)}
     if resolved_output_format == "mp3":
@@ -279,5 +324,5 @@ def watermark_file(
         output_format=resolved_output_format,
         placements_ms=positions,
         dry_run=False,
+        append_silence_end_ms=append_silence_end_ms,
     )
-

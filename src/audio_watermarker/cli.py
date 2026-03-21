@@ -57,9 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     watermark_parser.add_argument(
         "--repeat-every",
         type=float,
-        default=10.0,
+        default=None,
         metavar="SECONDS",
-        help="Repeat interval in seconds. Default: 10.",
+        help="Repeat interval in seconds. Default: 10 (repeat mode only).",
+    )
+    watermark_parser.add_argument(
+        "--append-tag",
+        action="store_true",
+        help="Append the watermark once at the end (with BPM-aligned silence).",
+    )
+    watermark_parser.add_argument(
+        "--bpm",
+        type=int,
+        metavar="BPM",
+        help="Track BPM used for bar-aligned append placement (required with --append-tag).",
     )
     watermark_parser.add_argument(
         "--relative-db",
@@ -132,7 +143,7 @@ def _build_config_from_args(args: argparse.Namespace) -> WatermarkConfig:
         voice_tag_path=args.voice_tag,
         tag_text=args.tag_text,
         tts_engine=args.tts_engine,
-        repeat_every_seconds=args.repeat_every,
+        repeat_every_seconds=10.0 if args.repeat_every is None else args.repeat_every,
         relative_db=args.relative_db,
         window_for_rms_seconds=args.window_seconds,
         fade_in_ms=args.fade_in_ms,
@@ -146,6 +157,15 @@ def _build_config_from_args(args: argparse.Namespace) -> WatermarkConfig:
 
 
 def run_watermark_command(args: argparse.Namespace) -> int:
+    if args.append_tag and args.repeat_every is not None:
+        raise ValidationError("--append-tag cannot be used with --repeat-every.")
+    if args.append_tag and args.bpm is None:
+        raise ValidationError("--bpm is required when --append-tag is used.")
+    if not args.append_tag and args.bpm is not None:
+        raise ValidationError("--bpm can only be used with --append-tag.")
+    if args.bpm is not None and args.bpm <= 0:
+        raise ValidationError("--bpm must be greater than 0.")
+
     config = _build_config_from_args(args)
     result = watermark_file(
         input_path=args.input,
@@ -154,6 +174,8 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         output_format=args.output_format,
         overwrite=args.force,
         dry_run=args.dry_run,
+        append_tag=args.append_tag,
+        bpm=args.bpm,
     )
 
     action = "Previewed" if result.dry_run else "Wrote"
@@ -161,6 +183,12 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         f"{action} {len(result.placements_ms)} watermark placement(s) "
         f"for '{result.input_path}' -> '{result.output_path}' ({result.output_format})."
     )
+    if result.dry_run and args.append_tag and result.append_silence_end_ms is not None:
+        start_seconds = result.append_silence_end_ms / 1000.0
+        print(
+            "Append preview: silence gap ends at "
+            f"{start_seconds:.3f}s; tag starts at {start_seconds:.3f}s."
+        )
     return EXIT_OK
 
 
@@ -192,4 +220,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

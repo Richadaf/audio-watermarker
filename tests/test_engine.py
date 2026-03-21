@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 
 from audio_watermarker.errors import ValidationError
-from audio_watermarker.engine import build_positions_ms, resolve_output_format
+from audio_watermarker.engine import (
+    build_append_tag_timing_ms,
+    build_positions_ms,
+    resolve_output_format,
+)
 
 
 def test_build_positions_respects_offsets_and_repeat() -> None:
@@ -24,3 +28,15 @@ def test_resolve_output_format_from_argument() -> None:
 def test_resolve_output_format_requires_extension_or_flag() -> None:
     with pytest.raises(ValidationError):
         resolve_output_format("out")
+
+
+def test_build_append_tag_timing_rounds_up_to_next_bar() -> None:
+    gap_ms, tag_start_ms = build_append_tag_timing_ms(track_duration_ms=61_500, bpm=120)
+    assert gap_ms == 500
+    assert tag_start_ms == 62_000
+
+
+def test_build_append_tag_timing_allows_zero_gap_on_bar_boundary() -> None:
+    gap_ms, tag_start_ms = build_append_tag_timing_ms(track_duration_ms=64_000, bpm=120)
+    assert gap_ms == 0
+    assert tag_start_ms == 64_000
