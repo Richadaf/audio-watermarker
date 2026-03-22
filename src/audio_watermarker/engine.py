@@ -23,7 +23,7 @@ class WatermarkResult:
     output_format: str
     placements_ms: list[int]
     dry_run: bool
-    append_silence_end_ms: int | None = None
+    append_tag_start_ms: int | None = None
 
 
 def resolve_output_format(output_path: str | Path, output_format: str | None = None) -> str:
@@ -75,7 +75,7 @@ def build_positions_ms(
     return positions
 
 
-def build_append_tag_timing_ms(track_duration_ms: int, bpm: int) -> tuple[int, int]:
+def build_append_tag_timing_ms(track_duration_ms: int, tag_duration_ms: int, bpm: int) -> tuple[int, int]:
     if bpm <= 0:
         raise ValidationError("bpm must be greater than 0.")
 
@@ -83,9 +83,10 @@ def build_append_tag_timing_ms(track_duration_ms: int, bpm: int) -> tuple[int, i
     if bar_duration_ms <= 0:
         raise ValidationError("Unable to compute bar duration from bpm.")
 
-    bars_elapsed = math.ceil(track_duration_ms / bar_duration_ms)
-    tag_start_ms = int(math.ceil(bars_elapsed * bar_duration_ms))
-    silence_gap_ms = max(0, tag_start_ms - track_duration_ms)
+    latest_allowed_start_ms = max(0, track_duration_ms - tag_duration_ms)
+    bars_elapsed = math.floor(latest_allowed_start_ms / bar_duration_ms)
+    tag_start_ms = int(math.floor(bars_elapsed * bar_duration_ms))
+    silence_gap_ms = 0
     return silence_gap_ms, tag_start_ms
 
 
@@ -200,6 +201,46 @@ def _export_format_name(output_format: str) -> str:
     return "mp4" if output_format == "m4a" else output_format
 
 
+def build_export_kwargs(
+    output_format: str,
+    bitrate: str,
+    metadata_tags: dict[str, str] | None = None,
+    cover_image_path: str | None = None,
+) -> dict[str, str | dict[str, str]]:
+    export_kwargs: dict[str, str | dict[str, str]] = {"format": _export_format_name(output_format)}
+    if output_format == "mp3":
+        export_kwargs["bitrate"] = bitrate
+    if metadata_tags:
+        export_kwargs["tags"] = metadata_tags
+    if cover_image_path:
+        if output_format != "mp3":
+            raise ValidationError("Cover image embedding is only supported for MP3 output.")
+        export_kwargs["cover"] = cover_image_path
+    return export_kwargs
+
+
+def _validate_cover_image_path(
+    cover_image_path: str | None,
+    output_format: str,
+) -> str | None:
+    if not cover_image_path:
+        return None
+
+    cover_path = Path(cover_image_path)
+    if not cover_path.exists() or not cover_path.is_file():
+        raise ValidationError(f"Cover image file does not exist: {cover_path}")
+
+    if output_format != "mp3":
+        raise ValidationError("Cover image embedding is only supported for MP3 output.")
+
+    if cover_path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}:
+        raise ValidationError(
+            "Unsupported cover image format. Use one of: .jpg, .jpeg, .png, .bmp, .tif, .tiff."
+        )
+
+    return str(cover_path)
+
+
 def _prepare_tag(config: WatermarkConfig) -> AudioSegment:
     if config.voice_tag_path:
         voice_path = Path(config.voice_tag_path)
@@ -212,8 +253,12 @@ def _prepare_tag(config: WatermarkConfig) -> AudioSegment:
         tag = generate_tag_from_text(config.tag_text.strip(), config.tts_engine)
 
     tag = tag.normalize()
-    if len(tag) > (config.fade_in_ms + config.fade_out_ms):
-        tag = tag.fade_in(config.fade_in_ms).fade_out(config.fade_out_ms)
+    total_fade_ms = max(0, config.fade_in_ms) + max(0, config.fade_out_ms)
+    if total_fade_ms > 0 and len(tag) > total_fade_ms:
+        if config.fade_in_ms > 0:
+            tag = tag.fade_in(config.fade_in_ms)
+        if config.fade_out_ms > 0:
+            tag = tag.fade_out(config.fade_out_ms)
     return apply_stereo_pan(tag, config.pan_side, config.pan_attenuation_db)
 
 
@@ -237,6 +282,8 @@ def watermark_file(
     dry_run: bool = False,
     append_tag: bool = False,
     bpm: int | None = None,
+    metadata_tags: dict[str, str] | None = None,
+    cover_image_path: str | None = None,
 ) -> WatermarkResult:
     input_file = Path(input_path)
     if not input_file.exists() or not input_file.is_file():
@@ -244,6 +291,7 @@ def watermark_file(
 
     resolved_output_path = build_output_path(input_file, output_path)
     resolved_output_format = resolve_output_format(resolved_output_path, output_format=output_format)
+    resolved_cover_image_path = _validate_cover_image_path(cover_image_path, resolved_output_format)
     input_format = input_file.suffix.lower().lstrip(".") or None
 
     if (_requires_ffmpeg(input_format) or _requires_ffmpeg(resolved_output_format)) and not dry_run:
@@ -267,12 +315,16 @@ def watermark_file(
         start_offset_seconds=config.start_offset_seconds,
         end_padding_seconds=config.end_padding_seconds,
     )
-    append_silence_end_ms: int | None = None
+    append_tag_start_ms: int | None = None
     if append_tag:
         if bpm is None:
             raise ValidationError("bpm is required when append_tag mode is enabled.")
-        _, append_silence_end_ms = build_append_tag_timing_ms(track_duration_ms=len(beat), bpm=bpm)
-        positions = [append_silence_end_ms]
+        _, append_tag_start_ms = build_append_tag_timing_ms(
+            track_duration_ms=len(beat),
+            tag_duration_ms=len(tag),
+            bpm=bpm,
+        )
+        positions = [append_tag_start_ms]
 
     if dry_run:
         return WatermarkResult(
@@ -281,7 +333,7 @@ def watermark_file(
             output_format=resolved_output_format,
             placements_ms=positions,
             dry_run=True,
-            append_silence_end_ms=append_silence_end_ms,
+            append_tag_start_ms=append_tag_start_ms,
         )
 
     if append_tag:
@@ -293,13 +345,7 @@ def watermark_file(
             .set_channels(beat.channels)
             .set_sample_width(beat.sample_width)
         )
-        silence_gap_ms = max(0, positions[0] - len(beat))
-        silence = (
-            AudioSegment.silent(duration=silence_gap_ms, frame_rate=beat.frame_rate)
-            .set_channels(beat.channels)
-            .set_sample_width(beat.sample_width)
-        )
-        watermarked = beat + silence + tag_instance
+        watermarked = beat.overlay(tag_instance, position=positions[0])
     else:
         watermarked = beat
         for start_ms in positions:
@@ -309,9 +355,12 @@ def watermark_file(
             tag_instance = _apply_relative_loudness(tag, local_segment, config)
             watermarked = watermarked.overlay(tag_instance, position=start_ms)
 
-    export_kwargs: dict[str, str] = {"format": _export_format_name(resolved_output_format)}
-    if resolved_output_format == "mp3":
-        export_kwargs["bitrate"] = config.bitrate
+    export_kwargs = build_export_kwargs(
+        output_format=resolved_output_format,
+        bitrate=config.bitrate,
+        metadata_tags=metadata_tags,
+        cover_image_path=resolved_cover_image_path,
+    )
 
     try:
         watermarked.export(resolved_output_path, **export_kwargs)
@@ -324,5 +373,5 @@ def watermark_file(
         output_format=resolved_output_format,
         placements_ms=positions,
         dry_run=False,
-        append_silence_end_ms=append_silence_end_ms,
+        append_tag_start_ms=append_tag_start_ms,
     )

@@ -13,6 +13,9 @@ It supports either:
 - Configurable fade in/out for tag smoothing
 - Optional stereo panning (`none`, `left`, `right`)
 - Dry-run mode for placement preview (`--dry-run`)
+- Auto analysis commands for BPM/key detection (`analyze bpm`, `analyze key`)
+- Metadata auto-merge from input tags + branded sales fields
+- Optional MP3 cover-art embedding via `--cover-image`
 - Explicit output format handling with overwrite protection
 - Predictable CLI exit codes for automation
 
@@ -45,6 +48,7 @@ Show help:
 ```bash
 audio-watermarker --help
 audio-watermarker watermark --help
+audio-watermarker analyze --help
 ```
 
 Use a prerecorded voice tag:
@@ -73,6 +77,22 @@ audio-watermarker watermark input.mp3 \
   --dry-run
 ```
 
+Embed a specific cover image into MP3 metadata:
+
+```bash
+audio-watermarker watermark input.mp3 \
+  --voice-tag tag.wav \
+  --cover-image artwork.jpg \
+  --output tagged.mp3
+```
+
+Detect BPM and key:
+
+```bash
+audio-watermarker analyze bpm input.mp3
+audio-watermarker analyze key input.mp3
+```
+
 ## Exit Codes
 
 - `0`: success
@@ -97,10 +117,10 @@ pytest -q
 ## Limitations
 
 - Final codec support depends on the local `ffmpeg` build.
+- Cover image embedding currently supports MP3 output only.
 - Generated speech quality depends on the selected engine and host setup.
 - `gTTS` typically requires network connectivity.
 
 ## License
 
 This project uses the MIT License (`LICENSE`) to keep adoption and contribution friction low in open-source and commercial environments.
-

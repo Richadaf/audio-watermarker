@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
+import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
+from .analyze import estimate_bpm, estimate_key
 from .config import WatermarkConfig
 from .engine import SUPPORTED_OUTPUT_FORMATS, watermark_file
 from .errors import (
@@ -64,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     watermark_parser.add_argument(
         "--append-tag",
         action="store_true",
-        help="Append the watermark once at the end (with BPM-aligned silence).",
+        help="Place the watermark once near the end at a BPM-aligned bar start.",
     )
     watermark_parser.add_argument(
         "--bpm",
@@ -135,6 +141,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Preview placement plan without writing output audio.",
     )
+    watermark_parser.add_argument(
+        "--metadata-json",
+        help="Path to a JSON object file of metadata tags to embed in output audio.",
+    )
+    watermark_parser.add_argument(
+        "--cover-image",
+        help="Path to a JPG/PNG cover image to embed in MP3 metadata.",
+    )
+
+    analyze_parser = subparsers.add_parser(
+        "analyze",
+        help="Analyze an audio file to estimate BPM or key.",
+    )
+    analyze_parser.add_argument("mode", choices=["bpm", "key"], help="Analysis mode.")
+    analyze_parser.add_argument("input", help="Path to input audio file.")
+    analyze_parser.add_argument(
+        "--min-bpm",
+        type=int,
+        default=70,
+        help="Minimum BPM considered in detection. Default: 70.",
+    )
+    analyze_parser.add_argument(
+        "--max-bpm",
+        type=int,
+        default=200,
+        help="Maximum BPM considered in detection. Default: 200.",
+    )
     return parser
 
 
@@ -156,6 +189,171 @@ def _build_config_from_args(args: argparse.Namespace) -> WatermarkConfig:
     )
 
 
+def _normalize_metadata_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _load_metadata_tags(metadata_json_path: str | None) -> dict[str, str] | None:
+    if not metadata_json_path:
+        return None
+
+    file_path = Path(metadata_json_path)
+    if not file_path.exists() or not file_path.is_file():
+        raise ValidationError(f"Metadata JSON file does not exist: {file_path}")
+
+    try:
+        parsed = json.loads(file_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"Invalid metadata JSON: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise ValidationError("Metadata JSON must contain a JSON object of key/value pairs.")
+
+    normalized: dict[str, str] = {}
+    for raw_key, raw_value in parsed.items():
+        key = str(raw_key).strip()
+        if not key:
+            raise ValidationError("Metadata JSON contains an empty key.")
+        normalized[key] = _normalize_metadata_value(raw_value)
+    return normalized
+
+
+def _extract_bpm_from_filename(input_path: str) -> str | None:
+    stem = Path(input_path).stem
+    bpm_hint = re.search(r"(?i)(?:^|[^0-9])([6-9]\d|1\d\d|2[0-2]\d)\s*bpm(?:[^0-9]|$)", stem)
+    if bpm_hint:
+        return bpm_hint.group(1)
+
+    candidates = [int(value) for value in re.findall(r"\d{2,3}", stem)]
+    for candidate in candidates:
+        if 60 <= candidate <= 220:
+            return str(candidate)
+    return None
+
+
+def _title_from_input_filename(input_path: str) -> str:
+    stem = Path(input_path).stem
+    cleaned = re.sub(r"[_\-]+", " ", stem)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or "Untitled"
+
+
+def _read_input_metadata_tags(input_path: str) -> dict[str, str]:
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format_tags",
+        "-of",
+        "json",
+        input_path,
+    ]
+    try:
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
+    except OSError:
+        return {}
+    if result.returncode != 0:
+        return {}
+    try:
+        parsed = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+    tags = parsed.get("format", {}).get("tags", {})
+    if not isinstance(tags, dict):
+        return {}
+    normalized: dict[str, str] = {}
+    for raw_key, raw_value in tags.items():
+        key = str(raw_key).strip()
+        if not key:
+            continue
+        normalized[key] = _normalize_metadata_value(raw_value)
+    return normalized
+
+
+def _build_sales_metadata(input_path: str) -> dict[str, str]:
+    source_metadata = _read_input_metadata_tags(input_path)
+    merged = dict(source_metadata)
+
+    title = _title_from_input_filename(input_path)
+    bpm = _extract_bpm_from_filename(input_path) or source_metadata.get("bpm", "").strip()
+    if not bpm:
+        try:
+            bpm = f"{int(round(estimate_bpm(input_path)))}"
+        except AudioWatermarkerError:
+            bpm = ""
+        except Exception:
+            bpm = ""
+
+    detected_key = source_metadata.get("key", "").strip() or source_metadata.get("initial_key", "").strip()
+    if not detected_key:
+        try:
+            detected_key = estimate_key(input_path)
+        except AudioWatermarkerError:
+            detected_key = ""
+        except Exception:
+            detected_key = ""
+
+    merged["title"] = title
+    merged["artist"] = "RichieDaGenius"
+    merged["album_artist"] = "RichieDaGenius"
+    merged["album"] = "RichieDaGenius.com"
+    merged["year"] = "2026"
+    merged["date"] = "2026"
+    merged["comment"] = "Watermarked Build"
+    merged["publisher"] = "RichieDaGenius.com"
+    merged["website"] = "https://RichieDaGenius.com"
+    merged["copyright"] = "(c) 2026 RichieDaGenius"
+    merged["encoded_by"] = "audio-watermarker"
+    merged["grouping"] = "Promo Preview"
+    merged["description"] = "Preview build. License and purchase: RichieDaGenius.com"
+    if bpm.strip():
+        merged["bpm"] = bpm
+    if detected_key.strip():
+        merged["key"] = detected_key
+        merged["initial_key"] = detected_key
+    return merged
+
+
+def _build_final_metadata(input_path: str, metadata_json_path: str | None) -> dict[str, str]:
+    merged = _build_sales_metadata(input_path)
+    extra = _load_metadata_tags(metadata_json_path) or {}
+    merged.update(extra)
+
+    # Enforce required brand metadata fields.
+    merged["artist"] = "RichieDaGenius"
+    merged["album_artist"] = "RichieDaGenius"
+    merged["album"] = "RichieDaGenius.com"
+    merged["year"] = "2026"
+    merged["date"] = "2026"
+    merged["comment"] = "Watermarked Build"
+
+    bpm = _extract_bpm_from_filename(input_path)
+    if bpm:
+        merged["bpm"] = bpm
+    if not merged.get("title", "").strip():
+        merged["title"] = _title_from_input_filename(input_path)
+    genre_value = merged.get("genre", "").strip()
+    if not genre_value:
+        if sys.stdin is not None and sys.stdin.isatty():
+            prompted = input("Genre not found in metadata. Enter genre: ").strip()
+            if not prompted:
+                raise ValidationError("Genre is required. Provide a genre value.")
+            merged["genre"] = prompted
+        else:
+            raise ValidationError(
+                "Genre not found in metadata. Provide genre in --metadata-json or run interactively."
+            )
+    return merged
+
+
 def run_watermark_command(args: argparse.Namespace) -> int:
     if args.append_tag and args.repeat_every is not None:
         raise ValidationError("--append-tag cannot be used with --repeat-every.")
@@ -167,6 +365,7 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         raise ValidationError("--bpm must be greater than 0.")
 
     config = _build_config_from_args(args)
+    metadata_tags = _build_final_metadata(args.input, args.metadata_json)
     result = watermark_file(
         input_path=args.input,
         output_path=args.output,
@@ -176,6 +375,8 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         append_tag=args.append_tag,
         bpm=args.bpm,
+        metadata_tags=metadata_tags,
+        cover_image_path=args.cover_image,
     )
 
     action = "Previewed" if result.dry_run else "Wrote"
@@ -183,24 +384,35 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         f"{action} {len(result.placements_ms)} watermark placement(s) "
         f"for '{result.input_path}' -> '{result.output_path}' ({result.output_format})."
     )
-    if result.dry_run and args.append_tag and result.append_silence_end_ms is not None:
-        start_seconds = result.append_silence_end_ms / 1000.0
-        print(
-            "Append preview: silence gap ends at "
-            f"{start_seconds:.3f}s; tag starts at {start_seconds:.3f}s."
-        )
+    if result.dry_run and args.append_tag and result.append_tag_start_ms is not None:
+        start_seconds = result.append_tag_start_ms / 1000.0
+        print(f"Append preview: tag starts at {start_seconds:.3f}s.")
     return EXIT_OK
+
+
+def run_analyze_command(args: argparse.Namespace) -> int:
+    if args.mode == "bpm":
+        bpm = estimate_bpm(args.input, min_bpm=args.min_bpm, max_bpm=args.max_bpm)
+        print(f"Estimated BPM: {bpm:.2f}")
+        return EXIT_OK
+    if args.mode == "key":
+        key = estimate_key(args.input)
+        print(f"Estimated key: {key}")
+        return EXIT_OK
+    raise ValidationError(f"Unknown analysis mode: {args.mode}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command != "watermark":
+    if args.command not in {"watermark", "analyze"}:
         parser.error(f"Unknown command: {args.command}")
 
     try:
-        return run_watermark_command(args)
+        if args.command == "watermark":
+            return run_watermark_command(args)
+        return run_analyze_command(args)
     except ValidationError as exc:
         print(f"Validation error: {exc}", file=sys.stderr)
         return EXIT_VALIDATION_ERROR
