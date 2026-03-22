@@ -25,3 +25,7 @@ htmlcov/
 # Local audio artifacts
 my_voice_tag.wav
 temp_tag.mp3
+*.mp3
+*.wav
+
+metadata.json
