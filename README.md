@@ -14,7 +14,7 @@ It supports either:
 - Optional stereo panning (`none`, `left`, `right`)
 - Dry-run mode for placement preview (`--dry-run`)
 - Auto analysis commands for BPM/key detection (`analyze bpm`, `analyze key`)
-- Metadata auto-merge from input tags + branded sales fields
+- Metadata auto-merge from input tags + configurable preview branding
 - Optional MP3 cover-art embedding via `--cover-image`
 - Explicit output format handling with overwrite protection
 - Predictable CLI exit codes for automation
@@ -85,6 +85,13 @@ audio-watermarker watermark input.mp3 \
   --cover-image artwork.jpg \
   --output tagged.mp3
 ```
+
+Use private local branding without committing it:
+
+1. Copy `branding.example.json` to `branding.local.json`
+2. Fill in your own artist, album, and optional `cover_image_path`
+3. Optionally point to a different file with `AUDIO_WATERMARKER_BRANDING_CONFIG`
+4. Use env vars like `AUDIO_WATERMARKER_COVER_IMAGE` to override asset paths per machine
 
 Detect BPM and key:
 

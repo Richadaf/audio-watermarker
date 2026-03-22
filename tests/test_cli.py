@@ -7,12 +7,14 @@ import pytest
 from audio_watermarker.cli import (
     EXIT_VALIDATION_ERROR,
     _build_final_metadata,
+    _resolve_cover_image_path,
     _extract_bpm_from_filename,
     build_parser,
     main,
     run_analyze_command,
     run_watermark_command,
 )
+from audio_watermarker.config import BrandingConfig
 from audio_watermarker.errors import ValidationError
 from audio_watermarker.engine import WatermarkResult
 
@@ -88,6 +90,7 @@ def test_append_tag_forwards_mode_and_bpm_and_prints_preview(monkeypatch, capsys
         )
 
     monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
+    monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
     run_watermark_command(args)
     output = capsys.readouterr().out
 
@@ -128,14 +131,15 @@ def test_metadata_json_forwards_tags(monkeypatch, tmp_path) -> None:
         )
 
     monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
+    monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
     run_watermark_command(args)
     tags = captured["metadata_tags"]
     assert tags["title"] == "Heartbeat"
     assert tags["track"] == "7"
     assert tags["genre"] == "Afrobeats"
-    assert tags["artist"] == "RichieDaGenius"
-    assert tags["album"] == "RichieDaGenius.com"
-    assert tags["comment"] == "Watermarked Build"
+    assert tags["artist"] == "Preview Artist"
+    assert tags["album"] == "Preview Release"
+    assert tags["comment"] == "Watermarked Preview"
 
 
 def test_cover_image_forwards_path(monkeypatch, tmp_path) -> None:
@@ -167,33 +171,15 @@ def test_cover_image_forwards_path(monkeypatch, tmp_path) -> None:
         )
 
     monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
+    monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
     run_watermark_command(args)
     assert captured["cover_image_path"] == str(cover_file)
 
 
-def test_cover_image_uses_default_path_when_not_provided(monkeypatch, tmp_path) -> None:
-    parser = build_parser()
-    args = parser.parse_args(["watermark", "input.mp3", "--voice-tag", "tag.wav", "--dry-run"])
-    default_cover = tmp_path / "default-cover.jpg"
-    default_cover.write_bytes(b"jpg")
+def test_resolve_cover_image_path_uses_branding_default_when_not_provided() -> None:
+    branding = BrandingConfig(cover_image_path="/tmp/default-cover.jpg")
 
-    captured: dict[str, object] = {}
-
-    def _fake_watermark_file(*, cover_image_path, **kwargs):
-        captured["cover_image_path"] = cover_image_path
-        return WatermarkResult(
-            input_path=Path(kwargs["input_path"]),
-            output_path=Path("out.mp3"),
-            output_format="mp3",
-            placements_ms=[],
-            dry_run=True,
-        )
-
-    monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
-    monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"genre": "Trap"})
-    monkeypatch.setattr("audio_watermarker.cli.DEFAULT_COVER_IMAGE_PATH", default_cover)
-    run_watermark_command(args)
-    assert captured["cover_image_path"] == str(default_cover)
+    assert _resolve_cover_image_path(None, branding) == "/tmp/default-cover.jpg"
 
 
 def test_metadata_json_must_be_json_object(tmp_path) -> None:
@@ -203,6 +189,7 @@ def test_metadata_json_must_be_json_object(tmp_path) -> None:
     args = parser.parse_args(["watermark", "input.mp3", "--metadata-json", str(metadata_file)])
 
     with pytest.raises(ValidationError, match="must contain a JSON object"):
+        monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
         run_watermark_command(args)
 
 
@@ -230,8 +217,9 @@ def test_metadata_json_album_is_forced_to_brand_value(monkeypatch, tmp_path) -> 
         )
 
     monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
+    monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
     run_watermark_command(args)
-    assert captured["metadata_tags"]["album"] == "RichieDaGenius.com"
+    assert captured["metadata_tags"]["album"] == "Preview Release"
 
 
 def test_metadata_without_json_still_sets_album_branding(monkeypatch) -> None:
@@ -255,8 +243,9 @@ def test_metadata_without_json_still_sets_album_branding(monkeypatch) -> None:
         "audio_watermarker.cli._read_input_metadata_tags",
         lambda _path: {"genre": "Afrobeats"},
     )
+    monkeypatch.setattr("audio_watermarker.cli.load_branding_config", lambda: BrandingConfig())
     run_watermark_command(args)
-    assert captured["metadata_tags"]["album"] == "RichieDaGenius.com"
+    assert captured["metadata_tags"]["album"] == "Preview Release"
 
 
 def test_extract_bpm_from_filename_prefers_bpm_token() -> None:
@@ -274,12 +263,13 @@ def test_build_final_metadata_applies_branding_and_filename_bpm(monkeypatch) -> 
         "audio_watermarker.cli._read_input_metadata_tags",
         lambda _path: {"title": "Original Title", "genre": "Afrobeats"},
     )
-    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
+    branding = BrandingConfig()
+    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None, branding)
     assert metadata["title"] == "richie heartbeat 136 Master Out"
-    assert metadata["artist"] == "RichieDaGenius"
-    assert metadata["album"] == "RichieDaGenius.com"
-    assert metadata["year"] == "2026"
-    assert metadata["comment"] == "Watermarked Build"
+    assert metadata["artist"] == "Preview Artist"
+    assert metadata["album"] == "Preview Release"
+    assert metadata["year"] == branding.year
+    assert metadata["comment"] == "Watermarked Preview"
     assert metadata["bpm"] == "136"
     assert metadata["genre"] == "Afrobeats"
 
@@ -310,17 +300,22 @@ def test_run_analyze_command_key(monkeypatch, capsys) -> None:
 
 def test_build_final_metadata_prompts_for_genre_when_missing(monkeypatch) -> None:
     monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
-    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
+    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None, BrandingConfig())
     assert metadata["genre"] == "Instrumental"
 
 
 def test_build_final_metadata_errors_without_genre_in_non_interactive(monkeypatch) -> None:
     monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
-    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
+    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None, BrandingConfig())
     assert metadata["genre"] == "Instrumental"
 
 
 def test_build_final_metadata_uses_genre_override(monkeypatch) -> None:
     monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
-    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None, genre_override="Trap")
+    metadata = _build_final_metadata(
+        "richie_heartbeat_136_Master Out.wav",
+        None,
+        BrandingConfig(),
+        genre_override="Trap",
+    )
     assert metadata["genre"] == "Trap"

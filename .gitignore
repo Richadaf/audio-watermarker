@@ -29,3 +29,5 @@ temp_tag.mp3
 *.wav
 
 metadata.json
+branding.local.json
+.env

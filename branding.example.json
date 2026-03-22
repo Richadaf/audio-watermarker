@@ -1,0 +1,13 @@
+{
+  "artist": "Your Artist Name",
+  "album_artist": "Your Artist Name",
+  "album": "Your Preview Catalog",
+  "comment": "Watermarked Preview",
+  "publisher": "your-site.example",
+  "website": "https://your-site.example",
+  "copyright": "(c) 2026 Your Artist Name",
+  "grouping": "Preview",
+  "description": "Watermarked preview build.",
+  "default_genre": "Instrumental",
+  "cover_image_path": "/absolute/path/to/private-cover.jpg"
+}

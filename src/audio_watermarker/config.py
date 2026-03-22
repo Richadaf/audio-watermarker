@@ -1,7 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import os
+from dataclasses import asdict, dataclass
+from datetime import date
+from pathlib import Path
+from typing import Mapping
 from typing import Literal
+
+from .errors import ValidationError
 
 
 PanSide = Literal["none", "left", "right"]
@@ -46,3 +53,97 @@ class WatermarkConfig:
         if self.end_padding_seconds < 0:
             raise ValueError("end_padding_seconds must be >= 0.")
 
+
+@dataclass(frozen=True)
+class BrandingConfig:
+    artist: str = "Preview Artist"
+    album_artist: str = "Preview Artist"
+    album: str = "Preview Release"
+    year: str = str(date.today().year)
+    date: str = str(date.today().year)
+    comment: str = "Watermarked Preview"
+    publisher: str = "audio-watermarker"
+    website: str = ""
+    copyright: str = ""
+    encoded_by: str = "audio-watermarker"
+    grouping: str = "Preview"
+    description: str = "Watermarked preview build."
+    default_genre: str = "Instrumental"
+    cover_image_path: str | None = None
+
+
+DEFAULT_LOCAL_BRANDING_CONFIG = "branding.local.json"
+
+_BRANDING_ENV_MAP = {
+    "AUDIO_WATERMARKER_ARTIST": "artist",
+    "AUDIO_WATERMARKER_ALBUM_ARTIST": "album_artist",
+    "AUDIO_WATERMARKER_ALBUM": "album",
+    "AUDIO_WATERMARKER_YEAR": "year",
+    "AUDIO_WATERMARKER_DATE": "date",
+    "AUDIO_WATERMARKER_COMMENT": "comment",
+    "AUDIO_WATERMARKER_PUBLISHER": "publisher",
+    "AUDIO_WATERMARKER_WEBSITE": "website",
+    "AUDIO_WATERMARKER_COPYRIGHT": "copyright",
+    "AUDIO_WATERMARKER_ENCODED_BY": "encoded_by",
+    "AUDIO_WATERMARKER_GROUPING": "grouping",
+    "AUDIO_WATERMARKER_DESCRIPTION": "description",
+    "AUDIO_WATERMARKER_DEFAULT_GENRE": "default_genre",
+    "AUDIO_WATERMARKER_COVER_IMAGE": "cover_image_path",
+}
+
+
+def _load_branding_overrides(path: Path) -> dict[str, str]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"Invalid branding config JSON: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise ValidationError("Branding config must contain a JSON object of key/value pairs.")
+
+    allowed_keys = set(asdict(BrandingConfig()).keys())
+    normalized: dict[str, str] = {}
+    for raw_key, raw_value in parsed.items():
+        key = str(raw_key).strip()
+        if key not in allowed_keys:
+            continue
+        if raw_value is None:
+            normalized[key] = ""
+        else:
+            normalized[key] = str(raw_value)
+    return normalized
+
+
+def load_branding_config(
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+) -> BrandingConfig:
+    effective_env = dict(os.environ if env is None else env)
+    base = asdict(BrandingConfig())
+
+    working_directory = Path.cwd() if cwd is None else Path(cwd)
+    configured_path = effective_env.get("AUDIO_WATERMARKER_BRANDING_CONFIG", "").strip()
+
+    config_path: Path | None = None
+    if configured_path:
+        config_path = Path(configured_path)
+    else:
+        default_path = working_directory / DEFAULT_LOCAL_BRANDING_CONFIG
+        if default_path.exists():
+            config_path = default_path
+
+    if config_path:
+        if not config_path.exists() or not config_path.is_file():
+            raise ValidationError(f"Branding config file does not exist: {config_path}")
+        base.update(_load_branding_overrides(config_path))
+
+    for env_name, field_name in _BRANDING_ENV_MAP.items():
+        value = effective_env.get(env_name)
+        if value is not None:
+            base[field_name] = value
+
+    cover_image_path = base.get("cover_image_path")
+    if isinstance(cover_image_path, str) and not cover_image_path.strip():
+        base["cover_image_path"] = None
+
+    return BrandingConfig(**base)

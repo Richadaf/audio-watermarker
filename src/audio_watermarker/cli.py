@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .analyze import estimate_bpm, estimate_key
-from .config import WatermarkConfig
+from .config import BrandingConfig, WatermarkConfig, load_branding_config
 from .engine import SUPPORTED_OUTPUT_FORMATS, watermark_file
 from .errors import (
     AudioWatermarkerError,
@@ -24,9 +24,6 @@ EXIT_OK = 0
 EXIT_VALIDATION_ERROR = 2
 EXIT_PROCESSING_ERROR = 3
 EXIT_DEPENDENCY_ERROR = 4
-
-DEFAULT_COVER_IMAGE_PATH = Path("/Users/RS8/Pictures/richiedagenius-audio-cover-photo.jpeg")
-DEFAULT_GENRE = "Instrumental"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -281,7 +278,7 @@ def _read_input_metadata_tags(input_path: str) -> dict[str, str]:
     return normalized
 
 
-def _build_sales_metadata(input_path: str) -> dict[str, str]:
+def _build_sales_metadata(input_path: str, branding: BrandingConfig) -> dict[str, str]:
     source_metadata = _read_input_metadata_tags(input_path)
     merged = dict(source_metadata)
 
@@ -305,18 +302,20 @@ def _build_sales_metadata(input_path: str) -> dict[str, str]:
             detected_key = ""
 
     merged["title"] = title
-    merged["artist"] = "RichieDaGenius"
-    merged["album_artist"] = "RichieDaGenius"
-    merged["album"] = "RichieDaGenius.com"
-    merged["year"] = "2026"
-    merged["date"] = "2026"
-    merged["comment"] = "Watermarked Build"
-    merged["publisher"] = "RichieDaGenius.com"
-    merged["website"] = "https://RichieDaGenius.com"
-    merged["copyright"] = "(c) 2026 RichieDaGenius"
-    merged["encoded_by"] = "audio-watermarker"
-    merged["grouping"] = "Promo Preview"
-    merged["description"] = "Preview build. License and purchase: RichieDaGenius.com"
+    merged["artist"] = branding.artist
+    merged["album_artist"] = branding.album_artist
+    merged["album"] = branding.album
+    merged["year"] = branding.year
+    merged["date"] = branding.date
+    merged["comment"] = branding.comment
+    merged["publisher"] = branding.publisher
+    if branding.website:
+        merged["website"] = branding.website
+    if branding.copyright:
+        merged["copyright"] = branding.copyright
+    merged["encoded_by"] = branding.encoded_by
+    merged["grouping"] = branding.grouping
+    merged["description"] = branding.description
     if bpm.strip():
         merged["bpm"] = bpm
     if detected_key.strip():
@@ -328,19 +327,20 @@ def _build_sales_metadata(input_path: str) -> dict[str, str]:
 def _build_final_metadata(
     input_path: str,
     metadata_json_path: str | None,
+    branding: BrandingConfig,
     genre_override: str | None = None,
 ) -> dict[str, str]:
-    merged = _build_sales_metadata(input_path)
+    merged = _build_sales_metadata(input_path, branding)
     extra = _load_metadata_tags(metadata_json_path) or {}
     merged.update(extra)
 
-    # Enforce required brand metadata fields.
-    merged["artist"] = "RichieDaGenius"
-    merged["album_artist"] = "RichieDaGenius"
-    merged["album"] = "RichieDaGenius.com"
-    merged["year"] = "2026"
-    merged["date"] = "2026"
-    merged["comment"] = "Watermarked Build"
+    # Re-apply required branding fields after user metadata overrides.
+    merged["artist"] = branding.artist
+    merged["album_artist"] = branding.album_artist
+    merged["album"] = branding.album
+    merged["year"] = branding.year
+    merged["date"] = branding.date
+    merged["comment"] = branding.comment
 
     bpm = _extract_bpm_from_filename(input_path)
     if bpm:
@@ -349,16 +349,14 @@ def _build_final_metadata(
         merged["title"] = _title_from_input_filename(input_path)
 
     genre_value = (genre_override or "").strip() or merged.get("genre", "").strip()
-    merged["genre"] = genre_value or DEFAULT_GENRE
+    merged["genre"] = genre_value or branding.default_genre
     return merged
 
 
-def _resolve_cover_image_path(cover_image_path: str | None) -> str | None:
+def _resolve_cover_image_path(cover_image_path: str | None, branding: BrandingConfig) -> str | None:
     if cover_image_path:
         return cover_image_path
-    if DEFAULT_COVER_IMAGE_PATH.exists():
-        return str(DEFAULT_COVER_IMAGE_PATH)
-    return None
+    return branding.cover_image_path
 
 
 def run_watermark_command(args: argparse.Namespace) -> int:
@@ -371,8 +369,9 @@ def run_watermark_command(args: argparse.Namespace) -> int:
     if args.bpm is not None and args.bpm <= 0:
         raise ValidationError("--bpm must be greater than 0.")
 
+    branding = load_branding_config()
     config = _build_config_from_args(args)
-    metadata_tags = _build_final_metadata(args.input, args.metadata_json)
+    metadata_tags = _build_final_metadata(args.input, args.metadata_json, branding)
     result = watermark_file(
         input_path=args.input,
         output_path=args.output,
@@ -383,7 +382,7 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         append_tag=args.append_tag,
         bpm=args.bpm,
         metadata_tags=metadata_tags,
-        cover_image_path=_resolve_cover_image_path(args.cover_image),
+        cover_image_path=_resolve_cover_image_path(args.cover_image, branding),
     )
 
     action = "Previewed" if result.dry_run else "Wrote"
