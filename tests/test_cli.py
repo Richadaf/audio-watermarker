@@ -171,6 +171,31 @@ def test_cover_image_forwards_path(monkeypatch, tmp_path) -> None:
     assert captured["cover_image_path"] == str(cover_file)
 
 
+def test_cover_image_uses_default_path_when_not_provided(monkeypatch, tmp_path) -> None:
+    parser = build_parser()
+    args = parser.parse_args(["watermark", "input.mp3", "--voice-tag", "tag.wav", "--dry-run"])
+    default_cover = tmp_path / "default-cover.jpg"
+    default_cover.write_bytes(b"jpg")
+
+    captured: dict[str, object] = {}
+
+    def _fake_watermark_file(*, cover_image_path, **kwargs):
+        captured["cover_image_path"] = cover_image_path
+        return WatermarkResult(
+            input_path=Path(kwargs["input_path"]),
+            output_path=Path("out.mp3"),
+            output_format="mp3",
+            placements_ms=[],
+            dry_run=True,
+        )
+
+    monkeypatch.setattr("audio_watermarker.cli.watermark_file", _fake_watermark_file)
+    monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"genre": "Trap"})
+    monkeypatch.setattr("audio_watermarker.cli.DEFAULT_COVER_IMAGE_PATH", default_cover)
+    run_watermark_command(args)
+    assert captured["cover_image_path"] == str(default_cover)
+
+
 def test_metadata_json_must_be_json_object(tmp_path) -> None:
     parser = build_parser()
     metadata_file = tmp_path / "meta.json"
@@ -285,26 +310,17 @@ def test_run_analyze_command_key(monkeypatch, capsys) -> None:
 
 def test_build_final_metadata_prompts_for_genre_when_missing(monkeypatch) -> None:
     monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
-    monkeypatch.setattr("audio_watermarker.cli.input", lambda _prompt: "Afrobeats")
-
-    class _Tty:
-        @staticmethod
-        def isatty() -> bool:
-            return True
-
-    monkeypatch.setattr("audio_watermarker.cli.sys.stdin", _Tty())
     metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
-    assert metadata["genre"] == "Afrobeats"
+    assert metadata["genre"] == "Instrumental"
 
 
 def test_build_final_metadata_errors_without_genre_in_non_interactive(monkeypatch) -> None:
     monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
+    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
+    assert metadata["genre"] == "Instrumental"
 
-    class _NoTty:
-        @staticmethod
-        def isatty() -> bool:
-            return False
 
-    monkeypatch.setattr("audio_watermarker.cli.sys.stdin", _NoTty())
-    with pytest.raises(ValidationError, match="Genre not found in metadata"):
-        _build_final_metadata("richie_heartbeat_136_Master Out.wav", None)
+def test_build_final_metadata_uses_genre_override(monkeypatch) -> None:
+    monkeypatch.setattr("audio_watermarker.cli._read_input_metadata_tags", lambda _path: {"title": "Song"})
+    metadata = _build_final_metadata("richie_heartbeat_136_Master Out.wav", None, genre_override="Trap")
+    assert metadata["genre"] == "Trap"

@@ -25,6 +25,9 @@ EXIT_VALIDATION_ERROR = 2
 EXIT_PROCESSING_ERROR = 3
 EXIT_DEPENDENCY_ERROR = 4
 
+DEFAULT_COVER_IMAGE_PATH = Path("/Users/RS8/Pictures/richiedagenius-audio-cover-photo.jpeg")
+DEFAULT_GENRE = "Instrumental"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -322,7 +325,11 @@ def _build_sales_metadata(input_path: str) -> dict[str, str]:
     return merged
 
 
-def _build_final_metadata(input_path: str, metadata_json_path: str | None) -> dict[str, str]:
+def _build_final_metadata(
+    input_path: str,
+    metadata_json_path: str | None,
+    genre_override: str | None = None,
+) -> dict[str, str]:
     merged = _build_sales_metadata(input_path)
     extra = _load_metadata_tags(metadata_json_path) or {}
     merged.update(extra)
@@ -340,18 +347,18 @@ def _build_final_metadata(input_path: str, metadata_json_path: str | None) -> di
         merged["bpm"] = bpm
     if not merged.get("title", "").strip():
         merged["title"] = _title_from_input_filename(input_path)
-    genre_value = merged.get("genre", "").strip()
-    if not genre_value:
-        if sys.stdin is not None and sys.stdin.isatty():
-            prompted = input("Genre not found in metadata. Enter genre: ").strip()
-            if not prompted:
-                raise ValidationError("Genre is required. Provide a genre value.")
-            merged["genre"] = prompted
-        else:
-            raise ValidationError(
-                "Genre not found in metadata. Provide genre in --metadata-json or run interactively."
-            )
+
+    genre_value = (genre_override or "").strip() or merged.get("genre", "").strip()
+    merged["genre"] = genre_value or DEFAULT_GENRE
     return merged
+
+
+def _resolve_cover_image_path(cover_image_path: str | None) -> str | None:
+    if cover_image_path:
+        return cover_image_path
+    if DEFAULT_COVER_IMAGE_PATH.exists():
+        return str(DEFAULT_COVER_IMAGE_PATH)
+    return None
 
 
 def run_watermark_command(args: argparse.Namespace) -> int:
@@ -376,7 +383,7 @@ def run_watermark_command(args: argparse.Namespace) -> int:
         append_tag=args.append_tag,
         bpm=args.bpm,
         metadata_tags=metadata_tags,
-        cover_image_path=args.cover_image,
+        cover_image_path=_resolve_cover_image_path(args.cover_image),
     )
 
     action = "Previewed" if result.dry_run else "Wrote"
