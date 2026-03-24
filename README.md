@@ -86,12 +86,13 @@ audio-watermarker watermark input.mp3 \
   --output tagged.mp3
 ```
 
-Use private local branding without committing it:
+Use private local branding and runtime defaults without committing them:
 
-1. Copy `branding.example.json` to `branding.local.json`
-2. Fill in your own artist, album, and optional `cover_image_path`
-3. Optionally point to a different file with `AUDIO_WATERMARKER_BRANDING_CONFIG`
-4. Use env vars like `AUDIO_WATERMARKER_COVER_IMAGE` to override asset paths per machine
+1. Copy `branding.example.json` to `branding.local.json` in the project root
+2. Fill in your own artist, album, and optional runtime defaults such as `voice_tag_path`, `relative_db`, `repeat_every_seconds`, and `start_offset_ratio`
+3. The CLI prefers the project-root `branding.local.json`; if missing, it falls back to an input-directory `branding.local.json`
+4. Optionally point to a different file with `AUDIO_WATERMARKER_BRANDING_CONFIG`
+5. Use env vars like `AUDIO_WATERMARKER_COVER_IMAGE` to override asset paths per machine
 
 Detect BPM and key:
 

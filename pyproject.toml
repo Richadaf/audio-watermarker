@@ -26,7 +26,8 @@ classifiers = [
 ]
 dependencies = [
   "pydub>=0.25.1",
-  "numpy>=1.24"
+  "numpy>=1.24",
+  "mutagen==1.47.0",
 ]
 
 [project.optional-dependencies]

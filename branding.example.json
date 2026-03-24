@@ -9,5 +9,13 @@
   "grouping": "Preview",
   "description": "Watermarked preview build.",
   "default_genre": "Instrumental",
+  "voice_tag_path": "/absolute/path/to/tag.wav",
+  "repeat_every_seconds": 10,
+  "relative_db": -16,
+  "fade_in_ms": 100,
+  "fade_out_ms": 180,
+  "pan_side": "left",
+  "pan_attenuation_db": -12,
+  "start_offset_ratio": 0.618,
   "cover_image_path": "/absolute/path/to/private-cover.jpg"
 }

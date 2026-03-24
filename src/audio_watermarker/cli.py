@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -9,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from .analyze import estimate_bpm, estimate_key
-from .config import BrandingConfig, WatermarkConfig, load_branding_config
+from .config import (
+    DEFAULT_LOCAL_BRANDING_CONFIG,
+    BrandingConfig,
+    WatermarkConfig,
+    load_branding_config,
+)
 from .engine import SUPPORTED_OUTPUT_FORMATS, watermark_file
 from .errors import (
     AudioWatermarkerError,
@@ -24,6 +30,9 @@ EXIT_OK = 0
 EXIT_VALIDATION_ERROR = 2
 EXIT_PROCESSING_ERROR = 3
 EXIT_DEPENDENCY_ERROR = 4
+REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_BRANDING_CONFIG = REPO_ROOT / DEFAULT_LOCAL_BRANDING_CONFIG
+REPO_BRANDING_EXAMPLE = REPO_ROOT / "branding.example.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,13 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
     watermark_parser.add_argument("--voice-tag", help="Path to prerecorded watermark speech clip.")
     watermark_parser.add_argument(
         "--tag-text",
-        default="Audio watermark",
+        default=None,
         help="Text used when generating speech fallback.",
     )
     watermark_parser.add_argument(
         "--tts-engine",
         choices=["auto", "pyttsx3", "gtts"],
-        default="auto",
+        default=None,
         help="Speech engine when --voice-tag is not provided.",
     )
     watermark_parser.add_argument(
@@ -81,50 +90,50 @@ def build_parser() -> argparse.ArgumentParser:
     watermark_parser.add_argument(
         "--relative-db",
         type=float,
-        default=-22.0,
+        default=None,
         metavar="DB",
-        help="Watermark loudness relative to local audio loudness in dB. Default: -22.",
+        help="Watermark loudness relative to local audio loudness in dB.",
     )
     watermark_parser.add_argument(
         "--window-seconds",
         type=float,
-        default=4.0,
+        default=None,
         metavar="SECONDS",
-        help="Window size used for local RMS loudness estimation. Default: 4.",
+        help="Window size used for local RMS loudness estimation.",
     )
-    watermark_parser.add_argument("--fade-in-ms", type=int, default=100, metavar="MS")
-    watermark_parser.add_argument("--fade-out-ms", type=int, default=180, metavar="MS")
+    watermark_parser.add_argument("--fade-in-ms", type=int, default=None, metavar="MS")
+    watermark_parser.add_argument("--fade-out-ms", type=int, default=None, metavar="MS")
     watermark_parser.add_argument(
         "--pan",
         choices=["none", "left", "right"],
-        default="left",
-        help="Stereo panning strategy for watermark tag. Default: left.",
+        default=None,
+        help="Stereo panning strategy for watermark tag.",
     )
     watermark_parser.add_argument(
         "--pan-attenuation-db",
         type=float,
-        default=-12.0,
+        default=None,
         metavar="DB",
-        help="Opposite-channel attenuation when panning left/right. Default: -12.",
+        help="Opposite-channel attenuation when panning left/right.",
     )
     watermark_parser.add_argument(
         "--start-offset",
         type=float,
-        default=3.0,
+        default=None,
         metavar="SECONDS",
-        help="Delay before first watermark placement. Default: 3.",
+        help="Delay before first watermark placement.",
     )
     watermark_parser.add_argument(
         "--end-padding",
         type=float,
-        default=2.0,
+        default=None,
         metavar="SECONDS",
-        help="Keep this amount of silence at the end without watermark placement. Default: 2.",
+        help="Keep this amount of silence at the end without watermark placement.",
     )
     watermark_parser.add_argument(
         "--bitrate",
-        default="320k",
-        help="Output bitrate for MP3 exports. Default: 320k.",
+        default=None,
+        help="Output bitrate for MP3 exports.",
     )
     watermark_parser.add_argument(
         "--output-format",
@@ -144,6 +153,14 @@ def build_parser() -> argparse.ArgumentParser:
     watermark_parser.add_argument(
         "--metadata-json",
         help="Path to a JSON object file of metadata tags to embed in output audio.",
+    )
+    watermark_parser.add_argument(
+        "--genre",
+        help="Override the output genre metadata tag.",
+    )
+    watermark_parser.add_argument(
+        "--key",
+        help="Override the output key metadata tag (e.g., 'C#m', 'Bb').",
     )
     watermark_parser.add_argument(
         "--cover-image",
@@ -171,22 +188,81 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _build_config_from_args(args: argparse.Namespace) -> WatermarkConfig:
+def _build_config_from_args(
+    args: argparse.Namespace,
+    branding: BrandingConfig,
+    *,
+    default_start_offset: float | None = None,
+) -> WatermarkConfig:
     return WatermarkConfig(
-        voice_tag_path=args.voice_tag,
-        tag_text=args.tag_text,
-        tts_engine=args.tts_engine,
-        repeat_every_seconds=10.0 if args.repeat_every is None else args.repeat_every,
-        relative_db=args.relative_db,
-        window_for_rms_seconds=args.window_seconds,
-        fade_in_ms=args.fade_in_ms,
-        fade_out_ms=args.fade_out_ms,
-        pan_side=args.pan,
-        pan_attenuation_db=args.pan_attenuation_db,
-        start_offset_seconds=args.start_offset,
-        end_padding_seconds=args.end_padding,
-        bitrate=args.bitrate,
+        voice_tag_path=args.voice_tag or branding.voice_tag_path,
+        tag_text=args.tag_text or "Audio watermark",
+        tts_engine=args.tts_engine or "auto",
+        repeat_every_seconds=branding.repeat_every_seconds if args.repeat_every is None else args.repeat_every,
+        relative_db=branding.relative_db if args.relative_db is None else args.relative_db,
+        window_for_rms_seconds=4.0 if args.window_seconds is None else args.window_seconds,
+        fade_in_ms=branding.fade_in_ms if args.fade_in_ms is None else args.fade_in_ms,
+        fade_out_ms=branding.fade_out_ms if args.fade_out_ms is None else args.fade_out_ms,
+        pan_side=branding.pan_side if args.pan is None else args.pan,
+        pan_attenuation_db=(
+            branding.pan_attenuation_db if args.pan_attenuation_db is None else args.pan_attenuation_db
+        ),
+        start_offset_seconds=default_start_offset if args.start_offset is None and default_start_offset is not None else (
+            3.0 if args.start_offset is None else args.start_offset
+        ),
+        end_padding_seconds=2.0 if args.end_padding is None else args.end_padding,
+        bitrate="320k" if args.bitrate is None else args.bitrate,
     )
+
+
+def _probe_duration_seconds(input_path: str) -> float | None:
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=nw=1:nk=1",
+        input_path,
+    ]
+    try:
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return float((result.stdout or "").strip())
+    except ValueError:
+        return None
+
+
+def _compute_default_start_offset(
+    input_path: str, branding: BrandingConfig, bpm: str | None
+) -> float | None:
+    """Compute start offset using the 61.8% (Golden Ratio) position."""
+    # Use branding configuration ratio, default to Golden Ratio if missing
+    ratio = branding.start_offset_ratio if branding.start_offset_ratio is not None else 0.618
+    
+    duration_seconds = _probe_duration_seconds(input_path)
+    if duration_seconds is None or duration_seconds <= 0:
+        return None
+        
+    target_seconds = duration_seconds * ratio
+    
+    # If BPM is available, align to the nearest bar start for a cleaner transition
+    if bpm:
+        try:
+            bpm_float = float(bpm)
+            if bpm_float > 0:
+                bar_duration = 240.0 / bpm_float
+                bars = round(target_seconds / bar_duration)
+                return bars * bar_duration
+        except (ValueError, ZeroDivisionError):
+            pass
+            
+    return target_seconds
 
 
 def _normalize_metadata_value(value: Any) -> str:
@@ -278,11 +354,8 @@ def _read_input_metadata_tags(input_path: str) -> dict[str, str]:
     return normalized
 
 
-def _build_sales_metadata(input_path: str, branding: BrandingConfig) -> dict[str, str]:
-    source_metadata = _read_input_metadata_tags(input_path)
-    merged = dict(source_metadata)
-
-    title = _title_from_input_filename(input_path)
+def _get_bpm(input_path: str, source_metadata: dict[str, str]) -> str:
+    """Extract or estimate BPM from filename or audio content."""
     bpm = _extract_bpm_from_filename(input_path) or source_metadata.get("bpm", "").strip()
     if not bpm:
         try:
@@ -291,8 +364,25 @@ def _build_sales_metadata(input_path: str, branding: BrandingConfig) -> dict[str
             bpm = ""
         except Exception:
             bpm = ""
+    return bpm
 
-    detected_key = source_metadata.get("key", "").strip() or source_metadata.get("initial_key", "").strip()
+
+def _build_sales_metadata(
+    input_path: str,
+    branding: BrandingConfig,
+    source_metadata: dict[str, str],
+    bpm: str | None,
+    key_override: str | None,
+) -> dict[str, str]:
+    merged = dict(source_metadata)
+
+    title = _title_from_input_filename(input_path)
+
+    detected_key = (
+        key_override
+        or source_metadata.get("key", "").strip()
+        or source_metadata.get("initial_key", "").strip()
+    )
     if not detected_key:
         try:
             detected_key = estimate_key(input_path)
@@ -300,7 +390,7 @@ def _build_sales_metadata(input_path: str, branding: BrandingConfig) -> dict[str
             detected_key = ""
         except Exception:
             detected_key = ""
-
+    
     merged["title"] = title
     merged["artist"] = branding.artist
     merged["album_artist"] = branding.album_artist
@@ -316,9 +406,9 @@ def _build_sales_metadata(input_path: str, branding: BrandingConfig) -> dict[str
     merged["encoded_by"] = branding.encoded_by
     merged["grouping"] = branding.grouping
     merged["description"] = branding.description
-    if bpm.strip():
+    if bpm and bpm.strip():
         merged["bpm"] = bpm
-    if detected_key.strip():
+    if detected_key and detected_key.strip():
         merged["key"] = detected_key
         merged["initial_key"] = detected_key
     return merged
@@ -328,13 +418,21 @@ def _build_final_metadata(
     input_path: str,
     metadata_json_path: str | None,
     branding: BrandingConfig,
-    genre_override: str | None = None,
+    genre_override: str | None,
+    key_override: str | None,
+    bpm: str | None,
+    source_metadata: dict[str, str],
 ) -> dict[str, str]:
-    merged = _build_sales_metadata(input_path, branding)
+    # 1. Start with metadata from the input file and branding defaults.
+    merged = _build_sales_metadata(
+        input_path, branding, source_metadata, bpm, key_override
+    )
+    
+    # 2. Merge tags from the external JSON file.
     extra = _load_metadata_tags(metadata_json_path) or {}
     merged.update(extra)
 
-    # Re-apply required branding fields after user metadata overrides.
+    # 3. Re-apply branding fields that must remain consistent.
     merged["artist"] = branding.artist
     merged["album_artist"] = branding.album_artist
     merged["album"] = branding.album
@@ -342,14 +440,23 @@ def _build_final_metadata(
     merged["date"] = branding.date
     merged["comment"] = branding.comment
 
-    bpm = _extract_bpm_from_filename(input_path)
-    if bpm:
+    # 4. Apply command-line overrides with highest priority.
+    if bpm and bpm.strip():
         merged["bpm"] = bpm
+    
+    if key_override:
+        merged["key"] = key_override
+        merged["initial_key"] = key_override
+
     if not merged.get("title", "").strip():
         merged["title"] = _title_from_input_filename(input_path)
 
     genre_value = (genre_override or "").strip() or merged.get("genre", "").strip()
     merged["genre"] = genre_value or branding.default_genre
+    
+    # Internal metadata for file naming (not saved to tags)
+    merged["_filename_prefix"] = branding.filename_prefix
+    
     return merged
 
 
@@ -359,7 +466,36 @@ def _resolve_cover_image_path(cover_image_path: str | None, branding: BrandingCo
     return branding.cover_image_path
 
 
+def _validate_key(key: str) -> None:
+    """Validate musical key format."""
+    if not re.fullmatch(r"^[A-G]([#b])?m?$", key):
+        raise ValidationError(
+            f"Invalid key format: '{key}'. Use format like 'C#m', 'Bb', or 'A'."
+        )
+
+
+def _load_branding_for_input(input_path: str) -> BrandingConfig:
+    configured_path = os.environ.get("AUDIO_WATERMARKER_BRANDING_CONFIG", "").strip()
+    input_dir = Path(input_path).parent
+
+    if configured_path:
+        return load_branding_config(cwd=input_dir)
+
+    if REPO_BRANDING_CONFIG.exists():
+        return load_branding_config(config_path=REPO_BRANDING_CONFIG, cwd=input_dir)
+
+    print(
+        "Hint: Repo branding config not found at "
+        f"'{REPO_BRANDING_CONFIG}'. Falling back to input-directory branding. "
+        f"Copy '{REPO_BRANDING_EXAMPLE}' to '{REPO_BRANDING_CONFIG}' to set repo defaults.",
+        file=sys.stderr,
+    )
+    return load_branding_config(cwd=input_dir)
+
+
 def run_watermark_command(args: argparse.Namespace) -> int:
+    if args.key:
+        _validate_key(args.key)
     if args.append_tag and args.repeat_every is not None:
         raise ValidationError("--append-tag cannot be used with --repeat-every.")
     if args.append_tag and args.bpm is None:
@@ -369,14 +505,30 @@ def run_watermark_command(args: argparse.Namespace) -> int:
     if args.bpm is not None and args.bpm <= 0:
         raise ValidationError("--bpm must be greater than 0.")
 
-    branding = load_branding_config()
-    config = _build_config_from_args(args)
-    metadata_tags = _build_final_metadata(args.input, args.metadata_json, branding)
+    branding = _load_branding_for_input(args.input)
+    
+    source_metadata = _read_input_metadata_tags(args.input)
+    bpm = _get_bpm(args.input, source_metadata)
+
+    default_start_offset = (
+        None if args.append_tag else _compute_default_start_offset(args.input, branding, bpm)
+    )
+    config = _build_config_from_args(args, branding, default_start_offset=default_start_offset)
+    
+    metadata_tags = _build_final_metadata(
+        args.input,
+        args.metadata_json,
+        branding,
+        genre_override=args.genre,
+        key_override=args.key,
+        bpm=bpm,
+        source_metadata=source_metadata,
+    )
     result = watermark_file(
         input_path=args.input,
         output_path=args.output,
         config=config,
-        output_format=args.output_format,
+        output_format=args.output_format or branding.default_output_format,
         overwrite=args.force,
         dry_run=args.dry_run,
         append_tag=args.append_tag,

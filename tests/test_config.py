@@ -28,6 +28,7 @@ def test_load_branding_config_uses_generic_defaults(tmp_path) -> None:
     assert branding.album == "Preview Release"
     assert branding.comment == "Watermarked Preview"
     assert branding.default_genre == "Instrumental"
+    assert branding.relative_db == -16.0
     assert branding.cover_image_path is None
 
 
@@ -39,7 +40,14 @@ def test_load_branding_config_reads_local_override_file(tmp_path) -> None:
           "artist": "Private Artist",
           "album": "Private Release",
           "default_genre": "Trap",
-          "cover_image_path": "/tmp/private-cover.jpg"
+          "cover_image_path": "/tmp/private-cover.jpg",
+          "voice_tag_path": "/tmp/tag.wav",
+          "repeat_every_seconds": 10000,
+          "relative_db": -16,
+          "fade_in_ms": 0,
+          "fade_out_ms": 0,
+          "pan_side": "none",
+          "start_offset_ratio": 0.618
         }
         """,
         encoding="utf-8",
@@ -51,6 +59,13 @@ def test_load_branding_config_reads_local_override_file(tmp_path) -> None:
     assert branding.album == "Private Release"
     assert branding.default_genre == "Trap"
     assert branding.cover_image_path == "/tmp/private-cover.jpg"
+    assert branding.voice_tag_path == "/tmp/tag.wav"
+    assert branding.repeat_every_seconds == 10000.0
+    assert branding.relative_db == -16.0
+    assert branding.fade_in_ms == 0
+    assert branding.fade_out_ms == 0
+    assert branding.pan_side == "none"
+    assert branding.start_offset_ratio == 0.618
 
 
 def test_load_branding_config_env_overrides_file(tmp_path) -> None:

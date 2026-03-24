@@ -9,6 +9,7 @@ from uuid import uuid4
 import numpy as np
 from pydub import AudioSegment
 from pydub.utils import make_chunks, which
+from mutagen.flac import FLAC, Picture
 
 from .config import TTSEngine, WatermarkConfig
 from .errors import DependencyError, OutputExistsError, ProcessingError, ValidationError
@@ -44,11 +45,19 @@ def resolve_output_format(output_path: str | Path, output_format: str | None = N
     return fmt
 
 
-def build_output_path(input_path: str | Path, output_path: str | None) -> Path:
+def build_output_path(
+    input_path: str | Path,
+    output_path: str | None,
+    output_format: str,
+    filename_prefix: str | None = None,
+) -> Path:
     input_file = Path(input_path)
     if output_path:
         return Path(output_path)
-    return input_file.with_name(f"{input_file.stem}_watermarked{input_file.suffix}")
+
+    prefix = filename_prefix or ""
+    new_stem = f"{prefix}{input_file.stem}"
+    return input_file.with_name(f"{new_stem}.{output_format}")
 
 
 def build_positions_ms(
@@ -211,11 +220,10 @@ def build_export_kwargs(
     if output_format == "mp3":
         export_kwargs["bitrate"] = bitrate
     if metadata_tags:
-        export_kwargs["tags"] = metadata_tags
+        export_kwargs["tags"] = {k: v for k, v in metadata_tags.items() if not k.startswith("_")}
     if cover_image_path:
-        if output_format != "mp3":
-            raise ValidationError("Cover image embedding is only supported for MP3 output.")
-        export_kwargs["cover"] = cover_image_path
+        if output_format == "mp3":
+            export_kwargs["cover"] = cover_image_path
     return export_kwargs
 
 
@@ -230,8 +238,8 @@ def _validate_cover_image_path(
     if not cover_path.exists() or not cover_path.is_file():
         raise ValidationError(f"Cover image file does not exist: {cover_path}")
 
-    if output_format != "mp3":
-        raise ValidationError("Cover image embedding is only supported for MP3 output.")
+    if output_format not in {"mp3", "flac"}:
+        raise ValidationError("Cover image embedding is only supported for MP3 and FLAC output.")
 
     if cover_path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}:
         raise ValidationError(
@@ -289,8 +297,16 @@ def watermark_file(
     if not input_file.exists() or not input_file.is_file():
         raise ValidationError(f"Input file does not exist: {input_file}")
 
-    resolved_output_path = build_output_path(input_file, output_path)
-    resolved_output_format = resolve_output_format(resolved_output_path, output_format=output_format)
+    resolved_output_format = resolve_output_format(
+        input_file.with_suffix(f".{output_format}") if output_format else input_file,
+        output_format=output_format
+    )
+    resolved_output_path = build_output_path(
+        input_file,
+        output_path,
+        resolved_output_format,
+        filename_prefix=metadata_tags.get("_filename_prefix"),
+    )
     resolved_cover_image_path = _validate_cover_image_path(cover_image_path, resolved_output_format)
     input_format = input_file.suffix.lower().lstrip(".") or None
 
@@ -367,6 +383,9 @@ def watermark_file(
     except Exception as exc:
         raise ProcessingError(f"Failed to export output audio: {exc}") from exc
 
+    if resolved_output_format == "flac" and resolved_cover_image_path:
+        _embed_flac_cover_art(resolved_output_path, resolved_cover_image_path)
+
     return WatermarkResult(
         input_path=input_file,
         output_path=resolved_output_path,
@@ -375,3 +394,17 @@ def watermark_file(
         dry_run=False,
         append_tag_start_ms=append_tag_start_ms,
     )
+
+def _embed_flac_cover_art(audio_path: Path, cover_path: str) -> None:
+    """Embed cover art into a FLAC file using mutagen."""
+    try:
+        audio = FLAC(audio_path)
+        image = Picture()
+        image.type = 3  # Front cover
+        with open(cover_path, "rb") as f:
+            image.data = f.read()
+        image.mime = "image/jpeg"  # Correct MIME type
+        audio.add_picture(image)
+        audio.save()
+    except Exception as exc:
+        raise ProcessingError(f"Failed to embed FLAC cover art: {exc}") from exc
